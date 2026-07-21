@@ -4,15 +4,17 @@ Agent dashboard for [herdr](https://herdr.dev) -- menu bar, phone, Telegram. Zer
 
 **[Try the live demo](https://herdr-demo.pages.dev)**
 
-## Install (10 seconds)
+## Install (macOS menu bar, 10 seconds)
 
-Download [Herdi.app](https://github.com/dcolinmorgan/herdr-remote/releases/latest) and drag to Applications.
+[Herdi.app](https://github.com/dcolinmorgan/herdr-remote/releases/latest) is the macOS-only menu-bar app. Download it and drag it to Applications.
 
-Monitors all your local herdr agents automatically -- no relay, no config, no account.
+Herdi.app monitors all your local herdr agents automatically -- no relay, no config, no account.
 
 ```bash
 curl -sL https://github.com/dcolinmorgan/herdr-remote/releases/latest/download/Herdi-0.6.3.dmg -o /tmp/Herdi.dmg && open /tmp/Herdi.dmg
 ```
+
+There is no native Windows tray app. On Windows, run the cross-platform Python relay and use the web app, TUI, or Telegram as described below.
 
 ## What you get
 
@@ -35,14 +37,43 @@ curl -sL https://github.com/dcolinmorgan/herdr-remote/releases/latest/download/H
 
 ## Remote monitoring (phone/Telegram)
 
-For monitoring agents across machines or from your phone:
+The Python relay runs on macOS, Linux, and Windows for monitoring agents across machines or from your phone.
+
+### macOS/Linux
 
 ```bash
 herdr plugin install dcolinmorgan/herdr-push
 cd herdr-remote/relay && ./start.sh
 ```
 
-Open [herdr-demo.pages.dev](https://herdr-demo.pages.dev) on your phone, paste the tunnel URL.
+### Windows (PowerShell)
+
+With Git, [uv](https://docs.astral.sh/uv/), and `herdr` installed, make sure the Herdr app/server is already running. `herdr plugin link .` uses Herdr's local API.
+
+```powershell
+git clone https://github.com/dcolinmorgan/herdr-remote
+Set-Location herdr-remote
+
+# Link and activate the repository-root plugin, then verify the persistent link.
+herdr plugin link .
+herdr plugin list
+
+# Uncomment only the relay settings you need.
+# $env:HERDR_RELAY_TOKEN = [guid]::NewGuid().ToString("N")
+# $env:HERDR_REMOTES = "user@host-one,user@host-two"
+# $env:HERDR_BIN = "C:\path\to\herdr.exe"
+
+# Start the relay and, when cloudflared is available, a temporary tunnel.
+./relay/start.ps1
+```
+
+`herdr plugin link .` persists and activates the plugin immediately. No herdr restart or `herdr server reload-config` is needed after linking.
+
+The plugin pushes status events to the already-running local relay for faster delivery; it does not start or manage the relay. The relay also polls `herdr`, so monitoring remains functional if the plugin is absent or not loaded. The relay discovers `herdr` from `PATH` by default; set `HERDR_BIN` only to override it, and use `HERDR_REMOTES` for a comma-separated list of SSH targets.
+
+Open the local dashboard at [http://127.0.0.1:8375](http://127.0.0.1:8375). Cloudflare is not needed for localhost. `./relay/start.ps1` starts the relay and, when `cloudflared` is available, a temporary tunnel; press Ctrl+C to stop both. If `cloudflared` is unavailable, the relay still runs locally and the launcher prints a Windows install hint. Set `$env:HERDR_TUNNEL_MODE = "none"` for local-only use.
+
+For remote access, open [herdr-demo.pages.dev](https://herdr-demo.pages.dev) on the remote device and paste the tunnel URL shown by the launcher. If you have configured a local `herdr-remote` command as a shortcut, you may use it instead of `./relay/start.ps1`; the repository does not install that shortcut.
 
 ## Telegram Bot
 
@@ -79,7 +110,7 @@ uv run relay/herdr_telegram.py
        └───── WebSocket ──┴──────────────────┘
                    │
         ┌──────────┴──────────┐
-        │   relay (:8375)     │  <- Cloudflare tunnel
+        │   relay (:8375)     │  <- optional Cloudflare tunnel for remote access
         └──────────┬──────────┘
                    │
      ┌─────────────┼─────────────┐
@@ -100,16 +131,25 @@ uv run relay/herdr_tui.py
 
 ## Token Auth
 
+macOS/Linux:
+
 ```bash
 export HERDR_RELAY_TOKEN="$(openssl rand -hex 16)"
 uv run relay/herdr_relay.py
 ```
 
+Windows PowerShell:
+
+```powershell
+$env:HERDR_RELAY_TOKEN = [guid]::NewGuid().ToString("N")
+uv run relay/herdr_relay.py
+```
+
 ## Requirements
 
-- macOS 14+ (menu bar app)
-- Python 3.10+ with [uv](https://docs.astral.sh/uv/) (relay/TUI/bot)
-- `cloudflared` (for remote access)
+- macOS 14+ (Herdi menu-bar app only; no Windows tray app is included)
+- Python 3.10+ with [uv](https://docs.astral.sh/uv/) (relay/TUI/bot on macOS, Linux, or Windows)
+- `cloudflared` (optional, for access from a remote device)
 - herdr 0.7+
 - Zero-dep plugin: [`herdr-push`](https://github.com/dcolinmorgan/herdr-push)
 

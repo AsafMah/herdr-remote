@@ -22,21 +22,25 @@ if not TOKEN:
 
 # State
 pending: dict[int, str] = {}  # message_id -> pane_id
+response_pending: set[int] = set()
 agents: list[dict] = []       # current agent list from relay
 prev_statuses: dict[str, str] = {}  # pane_id -> last known status
 relay_connected = False
 send_target: str = ""         # pane_id for next free-text message (set by /send picker)
 daily_stats: dict[str, dict] = {}  # pane_id -> {agent, project, blocked_count, working_mins, last_change}
+question_options: dict[str, list[str]] = {}
+relay_prompt_ids: dict[str, str] = {}
+question_prompt_seq = 0
 
 
 # --- Relay communication ---
 
-async def send_to_relay(pane_id: str, text: str):
+async def send_to_relay(pane_id: str, text: str, prompt_id: str | None = None):
     """Send a response to the relay via WebSocket."""
     import websockets
     try:
         async with websockets.connect(RELAY_WS) as ws:
-            await ws.send(json.dumps({"type": "respond", "pane_id": pane_id, "text": text}))
+            await ws.send(json.dumps({"type": "respond", "pane_id": pane_id, "prompt_id": prompt_id, "text": text}))
     except Exception as e:
         log.warning(f"Failed to send to relay: {e}")
 
@@ -47,14 +51,15 @@ async def read_pane(pane_id: str, lines: int = 15) -> str:
     try:
         async with websockets.connect(RELAY_WS) as ws:
             await ws.send(json.dumps({"type": "read_pane", "pane_id": pane_id, "lines": lines}))
-            raw = await asyncio.wait_for(ws.recv(), timeout=5)
-            msg = json.loads(raw)
-            # Might get an agents broadcast first, skip to pane_content
-            for _ in range(5):
-                if msg.get("type") == "pane_content":
-                    return msg.get("content", "(empty)")
-                raw = await asyncio.wait_for(ws.recv(), timeout=3)
+            deadline = asyncio.get_running_loop().time() + 5
+            while True:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    break
+                raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
                 msg = json.loads(raw)
+                if msg.get("type") == "pane_content" and msg.get("pane_id") == pane_id:
+                    return msg.get("content", "(empty)")
     except Exception as e:
         return f"(error reading pane: {e})"
     return "(no response)"
@@ -363,10 +368,22 @@ async def handle_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
     # Default: respond to blocked agent
     pane_id = data["pane_id"]
-    response = data["response"]
-    await send_to_relay(pane_id, response)
+    if "option_index" in data:
+        prompt_id = data.get("prompt_id", "")
+        options = question_options.get(prompt_id, [])
+        option_index = data["option_index"]
+        if not isinstance(option_index, int) or not 0 <= option_index < len(options):
+            await query.message.reply_text("This question changed. Open the latest prompt and try again.")
+            return
+        response = options[option_index]
+        question_options.pop(prompt_id, None)
+    else:
+        response = data["response"]
+    await send_to_relay(pane_id, response, relay_prompt_ids.get(pane_id))
+    pending.pop(query.message.message_id, None)
+    response_pending.discard(query.message.message_id)
     await query.edit_message_reply_markup(reply_markup=None)
-    await query.message.reply_text(f"Sent: `{response}`", parse_mode="Markdown")
+    await query.message.reply_text(f"Sent: {response}")
 
 
 # --- Free text reply ---
@@ -377,12 +394,15 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     
     # Check if there's an active send target (from /send picker)
     pane_id = None
+    prompt_response = False
+    orig_id = None
     if send_target:
         pane_id = send_target
         send_target = ""  # one-shot
     elif update.message.reply_to_message:
         orig_id = update.message.reply_to_message.message_id
         pane_id = pending.get(orig_id)
+        prompt_response = orig_id in response_pending
     
     if not pane_id:
         return  # Not a reply and no send target — ignore
@@ -390,8 +410,19 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     import websockets
     try:
         async with websockets.connect(RELAY_WS) as ws:
-            await ws.send(json.dumps({"type": "send_text", "pane_id": pane_id, "text": update.message.text}))
-            await ws.send(json.dumps({"type": "send_keys", "pane_id": pane_id, "keys": ["Enter"]}))
+            if prompt_response:
+                await ws.send(json.dumps({
+                    "type": "respond",
+                    "pane_id": pane_id,
+                    "prompt_id": relay_prompt_ids.get(pane_id),
+                    "text": update.message.text,
+                }))
+            else:
+                await ws.send(json.dumps({"type": "send_text", "pane_id": pane_id, "text": update.message.text}))
+                await ws.send(json.dumps({"type": "send_keys", "pane_id": pane_id, "keys": ["Enter"]}))
+            if prompt_response and orig_id is not None:
+                pending.pop(orig_id, None)
+                response_pending.discard(orig_id)
         await update.message.reply_text("Sent")
     except Exception as e:
         await update.message.reply_text(f"Failed: {e}")
@@ -412,13 +443,30 @@ SUBAGENT_BUTTONS = [
 ]
 
 
-def make_keyboard(pane_id: str, options: list[str] | None) -> InlineKeyboardMarkup:
-    if options and "trust" in " ".join(options).lower():
+def make_keyboard(pane_id: str, options: list[str] | None) -> InlineKeyboardMarkup | None:
+    if not options:
+        return None
+    if options == [option for _, option in TOOL_BUTTONS]:
         buttons = TOOL_BUTTONS
-    elif options and "approve all" in " ".join(options).lower():
+    elif options == [option for _, option in SUBAGENT_BUTTONS]:
         buttons = SUBAGENT_BUTTONS
     else:
-        buttons = [(opt.split(",")[0], opt) for opt in (options or ["yes, single permission", "no (tab to edit)"])]
+        global question_prompt_seq
+        question_prompt_seq += 1
+        prompt_id = str(question_prompt_seq)
+        question_options[prompt_id] = options
+        keyboard = [
+            [InlineKeyboardButton(
+                option.split(",")[0],
+                callback_data=json.dumps({
+                    "pane_id": pane_id,
+                    "prompt_id": prompt_id,
+                    "option_index": index,
+                }),
+            )]
+            for index, option in enumerate(options)
+        ]
+        return InlineKeyboardMarkup(keyboard)
 
     keyboard = [
         [InlineKeyboardButton(label, callback_data=json.dumps({"pane_id": pane_id, "response": resp}))]
@@ -427,15 +475,32 @@ def make_keyboard(pane_id: str, options: list[str] | None) -> InlineKeyboardMark
     return InlineKeyboardMarkup(keyboard)
 
 
-async def notify_blocked(app: Application, pane_id: str, agent: str, project: str, prompt: str, options: list[str] | None):
+async def notify_blocked(
+    app: Application,
+    pane_id: str,
+    agent: str,
+    project: str,
+    prompt: str,
+    options: list[str] | None,
+    multi: bool = False,
+):
     if not CHAT_ID:
         return
-    text = f"*{agent}* blocked in `{project}`\n\n```\n{prompt[:400]}\n```"
+    if multi:
+        options = None
+    reply_hint = (
+        "\n\nMulti-select questions require the web terminal or manual terminal controls."
+        if multi
+        else "\n\nReply to this message with your answer." if not options else ""
+    )
+    text = f"*{agent}* blocked in `{project}`\n\n```\n{prompt[:400]}\n```{reply_hint}"
     keyboard = make_keyboard(pane_id, options)
     msg = await app.bot.send_message(
         chat_id=int(CHAT_ID), text=text, parse_mode="Markdown", reply_markup=keyboard
     )
     pending[msg.message_id] = pane_id
+    if not multi:
+        response_pending.add(msg.message_id)
 
 
 # --- Relay listener ---
@@ -492,6 +557,9 @@ async def relay_listener(app: Application):
                         agents = new_agents
 
                     elif msg.get("type") == "blocked":
+                        if msg.get("update"):
+                            continue
+                        relay_prompt_ids[msg["pane_id"]] = msg.get("prompt_id", "")
                         await notify_blocked(
                             app,
                             pane_id=msg["pane_id"],
@@ -499,6 +567,7 @@ async def relay_listener(app: Application):
                             project=msg.get("project", ""),
                             prompt=msg.get("prompt", ""),
                             options=msg.get("options"),
+                            multi=bool(msg.get("multi")),
                         )
         except Exception as e:
             relay_connected = False

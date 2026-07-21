@@ -13,6 +13,13 @@ window.cue = play;
 document.addEventListener('DOMContentLoaded', () => bind());
 </script>
 <style>
+@font-face {
+  font-family: 'Hack Nerd Font';
+  src: url('./HackNerdFont-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
 :root {
   --bg: #e1e2e7; --surface: #d8d9e0; --border: #b6bbd1; --text: #1f2f66; --muted: #68709a;
   --green: #587539; --red: #f52a65; --blue: #2e7de9; --orange: #8c6c3e;
@@ -82,7 +89,7 @@ body { font-family: -apple-system, system-ui, -webkit-system-font, sans-serif; b
 .term-header .back { background: none; border: none; color: var(--blue); font-size: 1.4rem; cursor: pointer; padding: 4px 8px; }
 .term-header .title { flex: 1; font-size: 0.8rem; font-weight: 500; }
 .term-header .refresh-btn { background: none; border: none; color: var(--muted); font-size: 1.1rem; cursor: pointer; }
-.term-content { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 10px 12px; background: var(--term-bg); font-family: 'SF Mono', 'Menlo', monospace; font-size: 0.8rem; line-height: 1.5; white-space: pre-wrap; word-wrap: break-word; word-break: break-all; color: var(--term-text); -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.term-content { flex: 1; min-width: 0; overflow: auto; padding: 10px 12px; background: var(--term-bg); font-family: 'Hack Nerd Font', 'CaskaydiaCove Nerd Font Mono', 'JetBrainsMono Nerd Font Mono', 'SFMono-Regular', Consolas, monospace; font-size: clamp(0.68rem, 2.7vw, 0.8rem); line-height: 1.35; white-space: pre; color: var(--term-text); -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
 .quick-actions { padding: 8px 12px; border-top: 1px solid var(--border); display: flex; gap: 6px; flex-wrap: wrap; flex-shrink: 0; }
 .quick-actions button { padding: 10px 14px; border-radius: 8px; border: none; font-size: 0.8rem; font-weight: 600; cursor: pointer; flex: 1; min-width: 70px; display: flex; align-items: center; justify-content: center; gap: 6px; }
 .btn-yes { background: var(--green); color: #fff; } .btn-trust { background: var(--blue); color: #fff; } .btn-no { background: var(--red); color: #fff; }
@@ -105,6 +112,7 @@ body { font-family: -apple-system, system-ui, -webkit-system-font, sans-serif; b
 .queue-chip { display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); background: color-mix(in srgb, var(--text) 5%, var(--bg)); font-family: monospace; font-size: 12px; font-weight: 500; cursor: pointer; }
 .queue-chip:hover { border-color: var(--red); }
 .queue-chip.danger { border-color: color-mix(in srgb, var(--red) 40%, var(--border)); color: var(--red); }
+.quick-actions button.selected { outline: 2px solid var(--blue); outline-offset: 1px; }
 
 .empty { text-align: center; color: var(--muted); padding: 60px 20px; font-size: 0.85rem; }
 
@@ -374,6 +382,57 @@ function tryDemo() {
   connect();
 }
 
+const ANSI_COLORS = ['#000000','#cd3131','#0dbc79','#e5e510','#2472c8','#bc3fbc','#11a8cd','#e5e5e5','#666666','#f14c4c','#23d18b','#f5f543','#3b8eea','#d670d6','#29b8db','#ffffff'];
+
+function ansiFragment(input) {
+  const fragment=document.createDocumentFragment();
+  let style={};
+  let cursor=0;
+  const control=/\x1b\]([^\x07\x1b]*)(?:\x07|\x1b\\)|\x1b\[([0-9;?]*)([ -/]*[@-~])/g;
+  const append=text=>{
+    if(!text)return;
+    const span=document.createElement('span');
+    span.textContent=text;
+    Object.assign(span.style,style);
+    fragment.appendChild(span);
+  };
+  for(const match of input.matchAll(control)){
+    append(input.slice(cursor,match.index));
+    cursor=match.index+match[0].length;
+    if(match[3]!=='m')continue;
+    const params=(match[2]||'0').split(';').map(value=>Number(value||0));
+    for(let i=0;i<params.length;i++){
+      const code=params[i];
+      if(code===0){style={};continue;}
+      if(code===1){style.fontWeight='700';continue;}
+      if(code===2){style.opacity='0.7';continue;}
+      if(code===3){style.fontStyle='italic';continue;}
+      if(code===4){style.textDecoration='underline';continue;}
+      if(code===7){const fg=style.color||'#ccc';style.color=style.backgroundColor||'#000';style.backgroundColor=fg;continue;}
+      if(code===22){delete style.fontWeight;delete style.opacity;continue;}
+      if(code===23){delete style.fontStyle;continue;}
+      if(code===24){delete style.textDecoration;continue;}
+      if(code===27){delete style.color;delete style.backgroundColor;continue;}
+      if(code===39){delete style.color;continue;}
+      if(code===49){delete style.backgroundColor;continue;}
+      if(code>=30&&code<=37){style.color=ANSI_COLORS[code-30];continue;}
+      if(code>=90&&code<=97){style.color=ANSI_COLORS[code-82];continue;}
+      if(code>=40&&code<=47){style.backgroundColor=ANSI_COLORS[code-40];continue;}
+      if(code>=100&&code<=107){style.backgroundColor=ANSI_COLORS[code-92];continue;}
+      if((code===38||code===48)&&params[i+1]===5&&Number.isInteger(params[i+2])){
+        const n=params[i+2];
+        const color=n<16?ANSI_COLORS[n]:n<232?`rgb(${[0,1,2].map(axis=>{const v=Math.floor((n-16)/Math.pow(6,2-axis))%6;return v?55+v*40:0}).join(',')})`:`rgb(${8+(n-232)*10},${8+(n-232)*10},${8+(n-232)*10})`;
+        style[code===38?'color':'backgroundColor']=color;i+=2;continue;
+      }
+      if((code===38||code===48)&&params[i+1]===2&&params.slice(i+2,i+5).every(Number.isFinite)){
+        style[code===38?'color':'backgroundColor']=`rgb(${params[i+2]},${params[i+3]},${params[i+4]})`;i+=4;
+      }
+    }
+  }
+  append(input.slice(cursor));
+  return fragment;
+}
+
 function handleMessage(msg) {
   if (msg.type === 'agents') {
     // Track timeline on status changes
@@ -385,21 +444,48 @@ function handleMessage(msg) {
       }
       prevStatuses[a.pane_id] = a.status;
     }
-    agents = msg.agents; render();
+    const previousAgents = new Map(agents.map(agent => [agent.pane_id, agent]));
+    agents = msg.agents.map(agent => {
+      const previous = previousAgents.get(agent.pane_id);
+      if (agent.status !== 'blocked' || !previous) return agent;
+      return {
+        ...agent,
+        prompt: previous.prompt,
+        options: previous.options,
+        prompt_id: previous.prompt_id,
+        multi_options: previous.multi_options,
+        selected_options: previous.selected_options,
+        interaction: previous.interaction,
+        multi: previous.multi,
+      };
+    });
+    render();
   }
   else if (msg.type === 'blocked') {
     const a = agents.find(x => x.pane_id === msg.pane_id);
-    if (a) { a.status='blocked'; a.prompt=msg.prompt; a.options=msg.options; }
+    if (a) {
+      a.status='blocked';
+      a.prompt=msg.prompt;
+      a.prompt_id=msg.prompt_id;
+      a.options=msg.options;
+      a.multi_options=msg.multi_options||[];
+      a.selected_options=msg.selected_options||[];
+      a.interaction=msg.interaction;
+      a.multi=msg.multi;
+    }
     else agents.push({...msg, status:'blocked'});
-    if(window.cue) cue('chime');
-    timeline.unshift({project: msg.project, agent: msg.agent, status: 'blocked', time: new Date()});
-    if (timeline.length > 100) timeline.pop();
+    if(window.cue&&!msg.update) cue('chime');
+    if (!msg.update) {
+      timeline.unshift({project: msg.project, agent: msg.agent, status: 'blocked', time: new Date()});
+      if (timeline.length > 100) timeline.pop();
+    }
     render();
+    if (msg.pane_id===activePane) openTerminal(activePane);
   } else if (msg.type === 'pane_content' && msg.pane_id === activePane) {
     const el = document.getElementById('termContent');
     const prevHeight = el.scrollHeight;
     const prevScroll = el.scrollTop;
-    el.textContent = msg.content || '(empty)';
+    el.replaceChildren(ansiFragment(msg.content || '(empty)'));
     if (userScrolledUp) {
       // Keep scroll position relative to bottom (content may have grown at top)
       const growth = el.scrollHeight - prevHeight;
@@ -521,19 +607,65 @@ function openTerminal(paneId) {
   document.getElementById('agentListView').style.display = 'none';
   document.getElementById('terminalView').classList.add('active');
   const qa = document.getElementById('quickActions');
+  if (refreshInterval) clearInterval(refreshInterval);
   const ak = document.getElementById('actionKeys');
+  qa.replaceChildren();
+  ak.replaceChildren();
   if (a&&a.status==='blocked') {
-    const opts = a.options||['yes, single permission','trust, always allow','no (tab to edit)'];
-    qa.innerHTML = opts.map(o => {
-      const cls = o.includes('yes')||o.includes('approve')?'btn-yes':o.includes('trust')?'btn-trust':'btn-no';
-      const icon = o.includes('yes') ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' : o.includes('trust') ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>' : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
-      const label = o.includes('yes') ? 'Yes' : o.includes('trust') ? 'Yes All' : 'No';
-      return `<button class="${cls}" onclick="respond('${o.replace(/'/g,"\\'")}')">${icon} ${label}</button>`;
-    }).join('');
-    ak.innerHTML = '';
-  } else {
-    qa.innerHTML='';
-    ak.innerHTML='';
+    const opts = a.interaction==='omp_question'&&a.multi
+      ? (Array.isArray(a.multi_options)?a.multi_options:[])
+      : (Array.isArray(a.options)?a.options:[]);
+    for (const option of opts) {
+      const button = document.createElement('button');
+      const lower = option.toLowerCase();
+      button.className = lower.includes('yes')||lower.includes('approve')?'btn-yes':lower.includes('trust')?'btn-trust':'btn-no';
+      if (a.interaction!=='omp_question') {
+        const kind = lower.includes('yes')||lower.includes('approve')?'yes':lower.includes('trust')?'trust':'no';
+        const icons = {
+          yes: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
+          trust: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+          no: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+        };
+        const label = kind==='yes'?'Yes':kind==='trust'?'Yes All':'No';
+        button.innerHTML = `${icons[kind]} ${label}`;
+      } else {
+        button.textContent = option.split(',')[0];
+      }
+      if (a.interaction==='omp_question'&&a.multi) {
+        button.dataset.selected=String((a.selected_options||[]).includes(option));
+        button.classList.toggle('selected',button.dataset.selected==='true');
+        button.setAttribute('aria-pressed',button.dataset.selected);
+        button.addEventListener('click',()=>{
+          const selected=button.dataset.selected!=='true';
+          button.dataset.selected=String(selected);
+          button.classList.toggle('selected',selected);
+          button.setAttribute('aria-pressed',button.dataset.selected);
+          ws.send(JSON.stringify({type:'question_toggle',pane_id:activePane,prompt_id:a.prompt_id,option}));
+        });
+      } else {
+        button.addEventListener('click',()=>respond(option));
+      }
+      qa.appendChild(button);
+    }
+    if (a.interaction==='omp_question'&&a.multi) {
+      const submit=document.createElement('button');
+      submit.className='btn-yes';
+      submit.textContent='Submit';
+      submit.addEventListener('click',()=>ws.send(JSON.stringify({type:'question_submit',pane_id:activePane,prompt_id:a.prompt_id})));
+      qa.appendChild(submit);
+    } else if (a.interaction!=='omp_question'&&opts.includes('yes, single permission')) {
+      for (const [label,cls,response] of [
+        ['y','key-green','yes, single permission'],
+        ['a','key-blue','trust, always allow'],
+        ['n','key-red','no (tab to edit)'],
+      ]) {
+        const button = document.createElement('button');
+        button.className = cls;
+        button.textContent = label;
+        button.addEventListener('click',()=>respond(response));
+        ak.appendChild(button);
+      }
+    }
   }
   refreshPane();
   refreshInterval = setInterval(refreshPane, 3000);
@@ -551,8 +683,13 @@ function loadMore() { paneLines = Math.min(paneLines + 500, 5000); refreshPane()
 function sendText() {
   const i=document.getElementById('termInput');
   if(!i.value||!ws||!activePane)return;
-  ws.send(JSON.stringify({type:'send_text',pane_id:activePane,text:i.value}));
-  ws.send(JSON.stringify({type:'send_keys',pane_id:activePane,keys:['Enter']}));
+  const agent=agents.find(a=>a.pane_id===activePane);
+  if(agent&&agent.status==='blocked') {
+    ws.send(JSON.stringify({type:'respond',pane_id:activePane,prompt_id:agent.prompt_id,text:i.value}));
+  } else {
+    ws.send(JSON.stringify({type:'send_text',pane_id:activePane,text:i.value}));
+    ws.send(JSON.stringify({type:'send_keys',pane_id:activePane,keys:['Enter']}));
+  }
   i.value=''; setTimeout(refreshPane,500);
 }
 function sendKey(k){if(!ws||!activePane)return;ws.send(JSON.stringify({type:'send_keys',pane_id:activePane,keys:[k]}));setTimeout(refreshPane,300);}
@@ -699,7 +836,7 @@ function pressCtrl(label) {
 
 function toggleArrows(){}
 function hideArrows(){}
-function respond(t){if(!ws||!activePane)return;if(window.cue)cue('success');ws.send(JSON.stringify({type:'respond',pane_id:activePane,text:t}));document.getElementById('quickActions').innerHTML='';setTimeout(refreshPane,500);}
+function respond(t){if(!ws||!activePane)return;const agent=agents.find(a=>a.pane_id===activePane);if(window.cue)cue('success');ws.send(JSON.stringify({type:'respond',pane_id:activePane,prompt_id:agent?.prompt_id,text:t}));document.getElementById('quickActions').innerHTML='';setTimeout(refreshPane,500);}
 document.getElementById('termInput').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();sendText();}});
 document.getElementById('termContent').addEventListener('scroll', function() {
   const el = this;
